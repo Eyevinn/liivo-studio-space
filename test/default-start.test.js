@@ -12,6 +12,7 @@ const { spawn, spawnSync, execFileSync } = require('node:child_process');
 
 const ROOT = path.join(__dirname, '..');
 const ENTRYPOINT = path.join(ROOT, 'osc-entrypoint.sh');
+const HOLDER = path.join(__dirname, '..', 'forwarder', 'key-holder.js');
 const DEFAULT_START = path.join(ROOT, 'default-start.js');
 const REAL_GIT = execFileSync('sh', ['-c', 'command -v git']).toString().trim();
 const REAL_NODE = process.execPath;
@@ -121,7 +122,7 @@ function setup({ files = NEXT_FILES, own = null } = {}) {
     fs.mkdirSync(path.dirname(path.join(fixture, n)), { recursive: true });
     fs.writeFileSync(path.join(fixture, n), c);
   }
-  for (const f of ['preview-forwarder.js', 'bridge-fetch.js']) fs.writeFileSync(path.join(lib, f), '');
+  for (const f of ['preview-forwarder.js', 'bridge-fetch.js']) fs.writeFileSync(path.join(lib, f), f === 'preview-forwarder.js' ? 'process.exit(2);\n' : '');
   fs.copyFileSync(DEFAULT_START, path.join(lib, 'default-start.js'));
   fs.chmodSync(path.join(lib, 'default-start.js'), 0o755);
   fs.writeFileSync(path.join(out, 'server.js'), SERVER_JS);
@@ -131,7 +132,6 @@ function setup({ files = NEXT_FILES, own = null } = {}) {
     `#!/bin/bash
 case "$1" in
   *default-start.js) exec "${REAL_NODE}" "$@" ;;
-  *preview-forwarder.js) cat > /dev/null; exit 2 ;;
   *bridge-fetch.js) echo vtest; exit 0 ;;
   *server.mjs) env > "${out}/bridge-env"; exec /bin/sleep 60 ;;
 esac
@@ -204,7 +204,7 @@ async function run(w, extraEnv = {}) {
   const port = extraEnv.PREVIEW_PORT ? Number(extraEnv.PREVIEW_PORT) : await freePort();
   w.port = port;
   const logFd = fs.openSync(path.join(w.dir, 'entrypoint.log'), 'a');
-  const child = spawn('bash', [ENTRYPOINT], {
+  const child = spawn(process.execPath, ['--disable-sigusr1', HOLDER, ENTRYPOINT], {
     detached: true,
     stdio: ['ignore', logFd, logFd],
     env: {

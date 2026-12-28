@@ -11,6 +11,7 @@ const crypto = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
 
 const ENTRYPOINT = path.join(__dirname, '..', 'osc-entrypoint.sh');
+const HOLDER = path.join(__dirname, '..', 'forwarder', 'key-holder.js');
 const REAL_GIT = execFileSync('sh', ['-c', 'command -v git']).toString().trim();
 const cleanups = [];
 afterEach(() => {
@@ -66,7 +67,7 @@ function setup({ gitScript = ['ok'], preExistingEmpty = false, files = null } = 
     fs.mkdirSync(path.dirname(path.join(project, n)), { recursive: true });
     fs.writeFileSync(path.join(project, n), c);
   }
-  for (const f of ['preview-forwarder.js', 'bridge-fetch.js']) fs.writeFileSync(path.join(lib, f), '');
+  for (const f of ['preview-forwarder.js', 'bridge-fetch.js']) fs.writeFileSync(path.join(lib, f), f === 'preview-forwarder.js' ? 'process.exit(2);\n' : '');
   fs.writeFileSync(path.join(out, 'git-script'), `${gitScript.join('\n')}\n`);
   // The hook records what the project looked like when it ran.
   fs.writeFileSync(
@@ -78,7 +79,6 @@ function setup({ gitScript = ['ok'], preExistingEmpty = false, files = null } = 
     path.join(bin, 'node'),
     `#!/bin/bash
 case "$1" in
-  *preview-forwarder.js) cat > /dev/null; exit 2 ;;
   *bridge-fetch.js) env > "${out}/fetcher-env"; echo vtest; exit 0 ;;
   *server.mjs) exec /bin/sleep 60 ;;
 esac
@@ -114,7 +114,7 @@ exit $rc
 // Runs the entrypoint (its own process group, output to a file: the retry and the hooks outlive it) and waits for it to exit.
 async function run(w, extraEnv = {}) {
   const logFd = fs.openSync(path.join(w.dir, 'entrypoint.log'), 'w');
-  const child = spawn('bash', [ENTRYPOINT], {
+  const child = spawn(process.execPath, ['--disable-sigusr1', HOLDER, ENTRYPOINT], {
     detached: true,
     stdio: ['ignore', logFd, logFd],
     env: {
