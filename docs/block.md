@@ -23,7 +23,7 @@ in the maker order). `osc-entrypoint.sh` reads exactly these names.
 | `AgentUrl` | `CODER_AGENT_URL` | string | yes | no | Public URL of the Coder instance (the `coder-coder` block). |
 | `AgentToken` | `CODER_AGENT_TOKEN` | string | yes | yes | Coder agent token. Pass as a `{{secrets.x}}` reference. |
 | `PreviewPort` | `PREVIEW_PORT` | number | no | no | Port of the project's dev server. Default 3000. |
-| `HandoffKey` | `HANDOFF_KEY` | string | no | yes | Base64 of 32 bytes: the key the edit proxy checks handoff tokens and its session cookie against. Missing or invalid: the proxy answers 503 to every request (fail closed). |
+| `HandoffKey` | `HANDOFF_KEY` | string | no | yes | Base64 of 32 bytes: the key the edit proxy checks handoff tokens and its session cookie against. Read by the key holder only (see "The edit proxy key"). Missing or invalid: the proxy answers 503 to every request (fail closed). |
 | `GatewayUrl` | `LIIVO_GATEWAY_URL` | string | no | no | Base URL of the Liivo Studio gateway: where a navigation without a session is redirected, where the git credential helper asks for a token and where the bridge is fetched. Missing: navigations answer 401, the helper returns no credentials and no bridge is fetched. |
 | `ClaudeCodeOauthToken` | `CLAUDE_CODE_OAUTH_TOKEN` | string | no | yes | The tenant's Claude OAuth token, passed as a `{{secrets.x}}` reference. The literal `unset` (or empty) means the tenant has none. |
 | `AnthropicApiKey` | `ANTHROPIC_API_KEY` | string | no | yes | The tenant's Anthropic API key, same rules. |
@@ -92,14 +92,35 @@ fixed at 8080 (`name: http`) and the Service targets it. The image therefore set
 installed at `/usr/local/lib/liivo/preview-forwarder.js`, `node:http` and
 `node:net` only) on `0.0.0.0:$PORT`. It forwards every HTTP request and
 WebSocket upgrade to `127.0.0.1:$PREVIEW_PORT`, answers 502 with a short page
-when nothing listens on the preview port, and is restarted by a loop in the
-entrypoint if it exits (backoff 1s doubling to 30s; exit code 2, a configuration
-error, is not retried). It is started with a clean environment (`env -i` with
-`PATH`, `HOME`, `PORT`, `PREVIEW_PORT`, `PROJECT_DIR`, `LIIVO_INSTANCE` and
-`LIIVO_GATEWAY_URL`, none of them secret), so it never sees tokens. It is not started when
-`PORT` (default 8080) equals `PREVIEW_PORT`. The handoff key is the one value it
-needs that is secret: the entrypoint pipes it to the forwarder's stdin (the
-forwarder reads it once at start), so it is in no environment block.
+when nothing listens on the preview port, and is restarted by the key holder if it
+exits (backoff 1s doubling to 30s; exit code 2, a configuration error, is not
+retried). The entrypoint tells the key holder when to start it. It gets an
+environment of its own (`PATH`, `HOME`, `PORT`, `PREVIEW_PORT`, `PROJECT_DIR`,
+`LIIVO_INSTANCE`, `LIIVO_GATEWAY_URL` and `LIIVO_BRIDGE_PORT`, none of them
+secret), so it never sees tokens. It is not started when `PORT` (default 8080)
+equals `PREVIEW_PORT`. The handoff key is the one value it needs that is secret:
+it arrives on the forwarder's stdin, read once at start.
+
+### The edit proxy key
+
+The container starts `tini` -> key holder (`forwarder/key-holder.js`) ->
+`osc-entrypoint.sh` -> `coder agent`. The key holder takes `HANDOFF_KEY` out of
+the environment before it starts any shell, so no shell holds the key, and gives
+it to the edit proxy on a private pipe at every start. `tini`, the holder and the
+edit proxy hold the key. The holder and the edit proxy run from a copy of the
+image's node in `/usr/local/libexec/liivo`, and `tini` from a copy next to it:
+root-owned, mode 0111, so uid 1000 can execute but not read them. The kernel then
+refuses that user their environment, memory and open files. The copy of node is
+started by its full path, never looked up on `PATH`, and with `--disable-sigusr1`,
+so a signal opens no debugger. The image build fails when the shipped node does
+not accept that flag. A holder that cannot start, or that is killed, ends the
+container. `tini` reaps orphaned processes and passes a stop signal to the holder,
+which passes it on to the agent; the container's exit status is the agent's.
+
+What remains: while the workspace runs, project code can still ask the edit
+proxy's local socket (`$HOME/.liivo/sign.sock`) for short-lived `git`, `env` and
+`bridge` tokens, and a tenant member who can reveal service secrets can read the
+key.
 
 The forwarder passes `Host` through unchanged and drops `Forwarded`,
 `X-Forwarded-*` and `X-Real-IP` from the request before forwarding, because the
@@ -140,7 +161,7 @@ WebSocket upgrades included. The session starts only from a gateway handoff.
 
 **Fail closed.** With `HANDOFF_KEY` missing or not 32 bytes of base64, every
 request (also status and upgrades) answers 503 with a page saying the project
-must be recreated, and the entrypoint and the forwarder log why. Nothing is
+must be recreated, and the key holder and the forwarder log why. Nothing is
 served unauthenticated. With `LIIVO_GATEWAY_URL` missing, navigations without a
 session answer 401 instead of the redirect, and git credentials are unavailable.
 
@@ -163,8 +184,8 @@ project by the gateway, so a token proves "signed for this project".
   browser sends as `Host`.
 - The token `instance` equals the string this proxy uses in the redirect
   `/w/<instance>` (the first label of the instance's public host).
-- Code running in the workspace can read its own key, so it can mint its own
-  `git` token. The gateway must therefore select the verification key by the
+- Code running in the workspace can get a `git` token for its own project from
+  the edit proxy's local socket. The gateway must therefore select the verification key by the
   claimed `instance`, and must scope any GitHub token it returns to this
   project's repository only.
 
@@ -371,7 +392,8 @@ has no Docker engine, and the agent's devcontainer detection otherwise logs
 
 Tests: `node --test 'forwarder/*.test.js' 'test/*.test.js'` (the second pattern
 runs the real `osc-entrypoint.sh` against a stub `coder`) and
-`shellcheck osc-entrypoint.sh`.
+`shellcheck osc-entrypoint.sh`. `test/key-holder.test.js` needs Linux and a
+non-root user; its `tini` cases need `tini` on `PATH` or `TINI=<path>`.
 
 ## The bridge (chat and element picker, amendment 6)
 
@@ -541,13 +563,10 @@ variables and the Claude pair are unset. It is a no-op when the project has no s
   when it logs the URL, but the full URL is still passed to `git clone`, stored
   in the checkout's `.git/config` as the `origin` remote and visible in the
   instance options. Private repositories use the git credential helper above.
-- `HANDOFF_KEY` is removed from the environment of the Coder agent and of every
-  process it starts, and reaches the forwarder only on stdin. It is still in the
-  original environment block of every process forked from the entrypoint's bash
-  (the forwarder restart-loop subshell, the bridge supervisor subshell and the hooks subshell), PID 1 (tini)
-  included: bash's `unset` does not rewrite the initial environ block that
-  `/proc/<pid>/environ` reads, and code running as the same uid can read it
-  there. So this is hygiene and not isolation either. What that code could do with the key it can already
-  do (open its own workspace, ask for its own repository token); other
-  workspaces use other keys, and members of the same tenant who can reveal
-  service secrets can read the key (the OSC trust model for any instance).
+- `HANDOFF_KEY` reaches no shell, not the Coder agent and no process it starts.
+  Only `tini`, the key holder and the edit proxy hold it, and project code cannot
+  read them (see "The edit proxy key"). Project code can still ask the edit
+  proxy's local socket for short-lived `git`, `env` and `bridge` tokens while the
+  workspace runs, and members of the same tenant who can reveal service secrets
+  can read the key (the OSC trust model for any instance). Other workspaces use
+  other keys.

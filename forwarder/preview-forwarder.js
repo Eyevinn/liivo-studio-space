@@ -712,9 +712,9 @@ function parsePort(name, value) {
   return n;
 }
 
-// The key arrives on stdin, never in the environment: the entrypoint starts this
-// process with `env -i`, and an environment variable would also show up in
-// /proc/<pid>/environ and in anything that inherits it.
+// The key arrives on stdin, never in the environment: the key holder
+// (key-holder.js) starts this process, and an environment variable would also
+// show up in anything that inherits it.
 function readStdin(timeoutMs = 5000) {
   return new Promise((resolve) => {
     const chunks = [];
