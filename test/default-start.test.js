@@ -204,7 +204,7 @@ async function run(w, extraEnv = {}) {
   const port = extraEnv.PREVIEW_PORT ? Number(extraEnv.PREVIEW_PORT) : await freePort();
   w.port = port;
   const logFd = fs.openSync(path.join(w.dir, 'entrypoint.log'), 'a');
-  const child = spawn(process.execPath, ['--disable-sigusr1', HOLDER, ENTRYPOINT], {
+  const child = spawn(process.execPath, ['--disable-sigusr1', HOLDER, 'bash', ENTRYPOINT], {
     detached: true,
     stdio: ['ignore', logFd, logFd],
     env: {

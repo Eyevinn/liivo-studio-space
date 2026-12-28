@@ -114,7 +114,7 @@ exit $rc
 // Runs the entrypoint (its own process group, output to a file: the retry and the hooks outlive it) and waits for it to exit.
 async function run(w, extraEnv = {}) {
   const logFd = fs.openSync(path.join(w.dir, 'entrypoint.log'), 'w');
-  const child = spawn(process.execPath, ['--disable-sigusr1', HOLDER, ENTRYPOINT], {
+  const child = spawn(process.execPath, ['--disable-sigusr1', HOLDER, 'bash', ENTRYPOINT], {
     detached: true,
     stdio: ['ignore', logFd, logFd],
     env: {

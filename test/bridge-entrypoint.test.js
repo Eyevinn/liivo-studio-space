@@ -115,7 +115,7 @@ esac
 // Runs the entrypoint in its own process group with output to a file (the supervisor outlives it), waits for it to finish.
 async function run(w, extraEnv = {}) {
   const logFd = fs.openSync(path.join(w.dir, 'entrypoint.log'), 'w');
-  const child = spawn(process.execPath, ['--disable-sigusr1', HOLDER, ENTRYPOINT], {
+  const child = spawn(process.execPath, ['--disable-sigusr1', HOLDER, 'bash', ENTRYPOINT], {
     detached: true,
     stdio: ['ignore', logFd, logFd],
     env: {
