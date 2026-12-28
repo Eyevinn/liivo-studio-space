@@ -11,6 +11,7 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 
 const ENTRYPOINT = path.join(__dirname, '..', 'osc-entrypoint.sh');
+const HOLDER = path.join(__dirname, '..', 'forwarder', 'key-holder.js');
 const KEY = crypto.randomBytes(32).toString('base64');
 
 function run(extraEnv) {
@@ -21,7 +22,7 @@ function run(extraEnv) {
   fs.mkdirSync(home);
   const out = path.join(dir, 'agent-env');
   fs.writeFileSync(path.join(bin, 'coder'), `#!/bin/bash\nenv > "${out}"\n`, { mode: 0o755 });
-  const res = spawnSync('bash', [ENTRYPOINT], {
+  const res = spawnSync(process.execPath, ['--disable-sigusr1', HOLDER, 'bash', ENTRYPOINT], {
     env: {
       PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`,
       HOME: home,

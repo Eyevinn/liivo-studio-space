@@ -43,15 +43,18 @@ RUN mise use -g node@22 && npm i -g corepack && corepack enable
 RUN bash -o pipefail -c 'curl -fsSL https://claude.ai/install.sh | bash -s "$CLAUDE_CODE_VERSION"' \
  && [ "$(claude --version | head -n1 | awk '{print $1}')" = "${CLAUDE_CODE_VERSION}" ]
 
+# The node that runs the key holder and the edit proxy (see below): the binary behind the mise shim.
+RUN node -p process.execPath > /tmp/node-path
+
 # Image copy of home, restored into an empty home volume on first start.
 USER root
 RUN cp -a /home/coder /opt/home-skel
 COPY --chmod=755 osc-entrypoint.sh /usr/local/bin/osc-entrypoint.sh
 # Edit proxy and preview forwarder on PORT (node:* modules only), with its token
 # module, the git status reader and the git credential helper. Every file the
-# forwarder requires must be listed here. Uses the default Node from mise, which
-# the entrypoint has on PATH.
-COPY --chmod=644 forwarder/preview-forwarder.js forwarder/auth.js forwarder/workspace-status.js forwarder/git-credential-liivo.js forwarder/inject.js forwarder/bridge-fetch.js forwarder/default-start-status.js forwarder/liivo-env.js /usr/local/lib/liivo/
+# forwarder requires must be listed here. The forwarder and the key holder run from
+# the copy of node made below; the other modules use the Node on PATH.
+COPY --chmod=644 forwarder/preview-forwarder.js forwarder/auth.js forwarder/workspace-status.js forwarder/git-credential-liivo.js forwarder/inject.js forwarder/bridge-fetch.js forwarder/default-start-status.js forwarder/liivo-env.js forwarder/key-holder.js /usr/local/lib/liivo/
 # The default start for a repository without .liivo/start.sh (docs/block.md). Executable: the entrypoint
 # and the bridge's restart both run it as a program.
 COPY --chmod=755 default-start.js /usr/local/lib/liivo/
@@ -61,10 +64,23 @@ COPY --chmod=755 liivo-env /usr/local/bin/liivo-env
 # the helper prints nothing (git goes unauthenticated) when that fails.
 RUN git config --system 'credential.https://github.com.helper' '!node /usr/local/lib/liivo/git-credential-liivo.js'
 
+# The programs that hold the edit proxy key (docs/block.md): root-owned copies, outside the home
+# directory, that uid 1000 may execute but not read. The kernel then refuses that user their
+# environment, memory and open files.
+RUN install -d -m 0755 /usr/local/libexec/liivo \
+ && install -m 0111 "$(cat /tmp/node-path)" /usr/local/libexec/liivo/node \
+ && install -m 0111 /usr/bin/tini /usr/local/libexec/liivo/tini \
+ && rm /tmp/node-path
+
 USER 1000:1000
+# Fails the build when the shipped node does not accept the flag, or a copy does not start.
+RUN /usr/local/libexec/liivo/tini --version \
+ && /usr/local/libexec/liivo/node --disable-sigusr1 -e ''
 # The orchestrator does not set PORT; the container port is fixed at 8080.
 ENV PORT=8080
 # The commit author of the bridge's per-turn commits; the entrypoint sets it when the home volume has no
 # git identity (N3, birme on Eyevinn/liivo-studio#44).
 ENV LIIVO_GIT_AUTHOR_NAME="Liivo Studio" LIIVO_GIT_AUTHOR_EMAIL="noreply@liivo.ai"
-ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/osc-entrypoint.sh"]
+# tini (reaping, signals) -> key holder -> entrypoint -> coder agent. --disable-sigusr1: no signal opens a debugger.
+ENTRYPOINT ["/usr/local/libexec/liivo/tini", "--", "/usr/local/libexec/liivo/node", "--disable-sigusr1", \
+  "/usr/local/lib/liivo/key-holder.js", "/usr/local/bin/osc-entrypoint.sh"]

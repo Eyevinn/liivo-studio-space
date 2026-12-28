@@ -10,6 +10,7 @@ const crypto = require('node:crypto');
 const { spawn, spawnSync, execFileSync } = require('node:child_process');
 
 const ENTRYPOINT = path.join(__dirname, '..', 'osc-entrypoint.sh');
+const HOLDER = path.join(__dirname, '..', 'forwarder', 'key-holder.js');
 const KEY = crypto.randomBytes(32).toString('base64');
 const REAL_GIT = execFileSync('sh', ['-c', 'command -v git']).toString().trim();
 // a git whose clone only creates the checkout, so no test depends on the network
@@ -56,7 +57,7 @@ function setup({ fetchRcs = [0], bridge = 'stay', agentScript = '', libFiles = t
   const project = path.join(dir, `proj-${crypto.randomBytes(4).toString('hex')}`);
   for (const d of [out, bin, lib, home]) fs.mkdirSync(d);
   fs.writeFileSync(path.join(out, 'fetch-rcs'), `${fetchRcs.join('\n')}\n`);
-  if (libFiles) for (const f of ['preview-forwarder.js', 'bridge-fetch.js']) fs.writeFileSync(path.join(lib, f), '');
+  if (libFiles) for (const f of ['preview-forwarder.js', 'bridge-fetch.js']) fs.writeFileSync(path.join(lib, f), f === 'preview-forwarder.js' ? 'process.exit(2);\n' : '');
   for (const [name, content] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(project, name)), { recursive: true });
     fs.writeFileSync(path.join(project, name), content, { mode: 0o755 });
@@ -90,7 +91,6 @@ echo "$h"
     path.join(bin, 'node'),
     `#!/bin/bash
 case "$1" in
-  *preview-forwarder.js) cat > /dev/null; exit 2 ;;
   *bridge-fetch.js)
     echo run >> "${out}/fetch-runs"
     rc="$(head -n1 "${out}/fetch-rcs")"
@@ -115,7 +115,7 @@ esac
 // Runs the entrypoint in its own process group with output to a file (the supervisor outlives it), waits for it to finish.
 async function run(w, extraEnv = {}) {
   const logFd = fs.openSync(path.join(w.dir, 'entrypoint.log'), 'w');
-  const child = spawn('bash', [ENTRYPOINT], {
+  const child = spawn(process.execPath, ['--disable-sigusr1', HOLDER, 'bash', ENTRYPOINT], {
     detached: true,
     stdio: ['ignore', logFd, logFd],
     env: {

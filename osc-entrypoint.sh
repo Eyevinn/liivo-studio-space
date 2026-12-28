@@ -44,18 +44,10 @@ for claude_var in CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY; do
 done
 unset claude_var claude_val
 
-# Edit proxy key (option HandoffKey): base64 of 32 bytes, read here once and
-# unset, so the coder agent and everything it starts never inherit it. It
-# reaches the edit proxy on stdin only (see below). A missing or malformed key
-# is not fatal: the proxy then refuses every request with 503 (fail closed).
-handoff_key="${HANDOFF_KEY:-}"
-unset HANDOFF_KEY
-if [ -z "$handoff_key" ]; then
-  log "WARNING: HANDOFF_KEY is not set (option HandoffKey): the edit proxy answers 503 to every request until the project is recreated"
-elif [ "$(printf '%s' "$handoff_key" | base64 -d 2>/dev/null | wc -c | tr -d ' ')" != "32" ]; then
-  log "WARNING: HANDOFF_KEY is not 32 bytes of base64: the edit proxy answers 503 to every request until the project is recreated"
-  handoff_key=""
-fi
+# The edit proxy key (option HandoffKey) never reaches this shell: the key holder
+# (forwarder/key-holder.js), which starts this script, takes it out of the
+# environment and gives it to the edit proxy itself (docs/block.md).
+[ -z "${HANDOFF_KEY+x}" ] || die "HANDOFF_KEY reached the shell: the entrypoint must be started by the key holder"
 # The instance name is the first label of the public host. Only used for the
 # redirect to the gateway before any handoff has told the proxy better.
 osc_host="${OSC_HOSTNAME:-}"
@@ -111,10 +103,9 @@ rm -f "$RELOAD_REQUEST"
 
 # Edit proxy and preview forwarder on PORT. It is the tenant boundary: every
 # request needs its own session (docs/block.md). It forwards to
-# 127.0.0.1:$PREVIEW_PORT and is restarted by the loop if it exits. It starts
-# before the clone so the git credential helper can reach its signing socket.
-# It gets a clean environment (no tokens) and the handoff key on stdin, so the
-# key is in no environment block that project processes could inherit.
+# 127.0.0.1:$PREVIEW_PORT. The key holder starts and restarts it when this script
+# says so on fd 3, before the clone so the git credential helper can reach its
+# signing socket. The holder gives it an environment of its own and the key.
 LIB_DIR="${LIIVO_LIB_DIR:-/usr/local/lib/liivo}"
 FORWARDER="$LIB_DIR/preview-forwarder.js"
 FETCHER="$LIB_DIR/bridge-fetch.js"
@@ -158,28 +149,12 @@ if [ "$PORT" = "$PREVIEW_PORT" ]; then
 elif [ ! -f "$FORWARDER" ]; then
   log "WARNING: $FORWARDER not found, preview forwarder not started"
 else
-  (
-    delay=1
-    while true; do
-      rc=0
-      printf '%s' "$handoff_key" | env -i PATH="$PATH" HOME="$HOME" PORT="$PORT" PREVIEW_PORT="$PREVIEW_PORT" \
-        PROJECT_DIR="$PROJECT_DIR" LIIVO_INSTANCE="$LIIVO_INSTANCE" LIIVO_GATEWAY_URL="${LIIVO_GATEWAY_URL:-}" \
-        LIIVO_BRIDGE_PORT="$BRIDGE_PORT" \
-        node "$FORWARDER" || rc=$?
-      if [ "$rc" -eq 2 ]; then
-        echo "osc-entrypoint: preview forwarder has a configuration error (exit 2), not restarting" >&2
-        break
-      fi
-      echo "osc-entrypoint: preview forwarder exited ($rc), restarting in ${delay}s" >&2
-      sleep "$delay"
-      delay=$((delay * 2))
-      [ "$delay" -le 30 ] || delay=30
-    done
-  ) < /dev/null &
+  echo start >&3 || die "the key holder is not there: the edit proxy cannot be started"
   log "preview forwarder on port $PORT -> 127.0.0.1:$PREVIEW_PORT"
   forwarder_started=1
 fi
-unset handoff_key
+# Nothing this script starts from here on holds the line to the key holder.
+exec 3>&-
 
 # Bridge supervisor, in the background so the clone, the hooks and `exec coder agent` below are never
 # delayed. bridge-fetch.js waits for the edit proxy's signer (409 until the gateway has told the
